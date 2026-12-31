@@ -1246,10 +1246,12 @@
       <div class="panel">
         <div class="toolbar">
           <div>
-            <h2 class="section-title">Mutual 1-for-1 Trades (Priority Ranked)</h2>
-            <p class="muted">Full pairwise swaps ranked by bottleneck options, abundant duplicates (3+ copies first), set progress, and global scarcity. Lower score = better trade.</p>
+            <h2 class="section-title">Mutual 1-for-1 Trades</h2>
+            <p class="muted" id="tradeModeHelp"></p>
           </div>
           <div class="toolbar-group">
+            <button class="filter-chip active" data-trade-mode="plan">Best Plan</button>
+            <button class="filter-chip" data-trade-mode="all">All Options</button>
             <button class="filter-chip" id="btnToggleHideScarce" title="Hide swaps where either side only has 1 spare copy (count = 2)">Abundant Only (3+)</button>
             <select class="select" id="tradeAccountFilter">
               <option value="all">All Accounts</option>
@@ -1269,7 +1271,7 @@
       <div class="panel">
         <div>
           <h2 class="section-title">Safe to Add Cards</h2>
-          <p class="muted">Active accounts with no mutual trades or a minimum trade priority score ≥ 6 — safe to open packs without breaking high-priority swaps.</p>
+          <p class="muted">Active accounts that are not part of any swap in the Best Plan.</p>
         </div>
         <div class="safe-grid" id="safeToAddWrap"></div>
       </div>
@@ -1526,9 +1528,9 @@
         tradeAccountFilter: "all",
         tradeCatFilter: "all",
         hideScarceTrades: false,
+        tradeMode: "plan",
         summarySort: "order"
       };
-      let lastUndoFn = null;
 
       function loadState() {
         try {
@@ -1603,8 +1605,11 @@
       }
 
       function getSuggestedRequest(acctId, catId) {
-        const missingCard = CARDS.find(c => c.cat === catId && getCount(acctId, c.id) === 0);
-        return missingCard ? missingCard.name : "Set Complete";
+        const missing = CARDS.filter(c => c.cat === catId && getCount(acctId, c.id) === 0);
+        if (missing.length === 0) return "Set Complete";
+        const givers = c => getActiveAccounts().filter(a => a.id !== acctId && getCount(a.id, c.id) > 1).length;
+        const options = missing.map(c => ({ c, n: givers(c) })).filter(x => x.n > 0).sort((x, y) => x.n - y.n);
+        return options.length ? options[0].c.name : "No spare available";
       }
 
       function getCardClanSummary(cardId) {
@@ -1718,6 +1723,118 @@
         return rawTrades;
       }
 
+      /* ---------------- BEST TRADE PLAN ----------------
+         Picks a SET of swaps that can all be done together and that gets the
+         clan the most new cards (search with repeated remove-and-refill).
+         Ties go to swaps that push accounts closer to finishing a set. */
+      let planCache = { sig: null, trades: [] };
+
+      function computeBestPlan() {
+        const active = getActiveAccounts();
+        const sig = JSON.stringify(active.map(a => [a.id, a.name, CARDS.map(c => getCount(a.id, c.id))]));
+        if (sig === planCache.sig) return planCache.trades;
+
+        const previous = planCache.trades;
+        const plan = [];
+        for (const cat of CATEGORIES) plan.push(...planCategory(cat, active, previous));
+        const rank = { hero: 0, pet: 1, epic: 2, common: 3 };
+        plan.sort((x, y) => y.value - x.value || rank[x.cat] - rank[y.cat]);
+        planCache = { sig, trades: plan };
+        return plan;
+      }
+
+      function planCategory(cat, active, previous) {
+        const cards = CARDS.filter(c => c.cat === cat.id);
+        const n = active.length, m = cards.length;
+        const spare = active.map(a => cards.map(c => Math.max(0, getCount(a.id, c.id) - 1)));
+        const need = active.map(a => cards.map(c => getCount(a.id, c.id) === 0 ? 1 : 0));
+        const have = need.map(row => m - row.reduce((s, v) => s + v, 0));
+        // Small tie-break (< 1 per card): favour accounts nearest to completing this set
+        const bonus = have.map(h => 0.4 * (h / m) * (h / m));
+
+        const pairs = [];
+        for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) pairs.push([a, b]);
+
+        let seed = 12345 + m;
+        const rand = k => { seed = (seed * 1664525 + 1013904223) >>> 0; return Math.floor(seed / 4294967296 * k); };
+
+        const left = spare.map(r => r.slice()), want = need.map(r => r.slice());
+        // Bitmasks (at most 24 cards per set): who can give and who still needs what
+        const can = left.map(r => r.reduce((v, k, c) => k > 0 ? v | (1 << c) : v, 0));
+        const open = want.map(r => r.reduce((v, k, c) => k ? v | (1 << c) : v, 0));
+        const mark = (a, c) => {
+          can[a] = left[a][c] > 0 ? can[a] | (1 << c) : can[a] & ~(1 << c);
+          open[a] = want[a][c] ? open[a] | (1 << c) : open[a] & ~(1 << c);
+        };
+        const pick = mask => {            // random set bit
+          let count = 0;
+          for (let v = mask; v; v &= v - 1) count++;
+          for (let k = rand(count); k > 0; k--) mask &= mask - 1;
+          return 31 - Math.clz32(mask & -mask);
+        };
+        let swaps = [], score = 0;
+        const value = s => 1000 + bonus[s[0]] + bonus[s[1]];
+        const fits = (a, b, x, y) => left[a][x] > 0 && want[b][x] && left[b][y] > 0 && want[a][y];
+        const add = s => {
+          const [a, b, x, y] = s;
+          left[a][x]--; want[b][x] = 0; left[b][y]--; want[a][y] = 0;
+          mark(a, x); mark(b, x); mark(b, y); mark(a, y);
+          swaps.push(s); score += value(s);
+        };
+        const removeAt = i => {
+          const s = swaps[i], [a, b, x, y] = s;
+          left[a][x]++; want[b][x] = 1; left[b][y]++; want[a][y] = 1;
+          mark(a, x); mark(b, x); mark(b, y); mark(a, y);
+          swaps[i] = swaps[swaps.length - 1]; swaps.pop(); score -= value(s);
+          return s;
+        };
+        const fill = () => {
+          const order = pairs.slice();
+          for (let i = order.length - 1; i > 0; i--) { const j = rand(i + 1); [order[i], order[j]] = [order[j], order[i]]; }
+          for (const [a, b] of order) {
+            let xs, ys;
+            while ((xs = can[a] & open[b]) && (ys = can[b] & open[a])) add([a, b, pick(xs), pick(ys)]);
+          }
+        };
+
+        // Keep still-valid swaps from the last plan so the list doesn't reshuffle after each trade
+        for (const t of previous) {
+          if (t.cat !== cat.id) continue;
+          const a = active.findIndex(u => u.id === t.acctA.id), b = active.findIndex(u => u.id === t.acctB.id);
+          const x = cards.findIndex(c => c.id === t.cardFromA.id), y = cards.findIndex(c => c.id === t.cardFromB.id);
+          if (a >= 0 && b >= 0 && fits(a, b, x, y)) add([a, b, x, y]);
+        }
+        fill();
+
+        let best = swaps.slice(), bestScore = score;
+        for (let it = 0, stale = 0; it < 15000 && stale < 2000 && swaps.length; it++, stale++) {
+          const before = swaps.slice(), beforeScore = score;
+          if (rand(2)) {               // free up everything touching one account/card
+            const who = rand(n), card = rand(m);
+            for (let i = swaps.length - 1; i >= 0; i--) {
+              const [a, b, x, y] = swaps[i];
+              if (((a === who || b === who) && rand(3) === 0) || x === card || y === card) removeAt(i);
+            }
+          } else {                     // or free up a few random swaps
+            for (let k = 2 + rand(5); k > 0 && swaps.length; k--) removeAt(rand(swaps.length));
+          }
+          fill();
+          if (score > bestScore + 1e-9) { best = swaps.slice(); bestScore = score; stale = 0; }
+          else if (score < beforeScore - 1e-9) {   // worse: roll back
+            while (swaps.length) removeAt(swaps.length - 1);
+            before.forEach(add);
+          }
+        }
+
+        return best.map(([a, b, x, y]) => ({
+          cat: cat.id, catLabel: cat.short,
+          acctA: active[a], cardFromA: cards[x], dupA: spare[a][x],
+          acctB: active[b], cardFromB: cards[y], dupB: spare[b][y],
+          isScarce: spare[a][x] === 1 || spare[b][y] === 1,
+          value: Math.max(have[a], have[b]) / m
+        }));
+      }
+
       function escapeHtml(str) {
         return String(str).replace(/[&<>"']/g, s => ({
           "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -1733,15 +1850,11 @@
         toast.appendChild(span);
 
         if (undoFn) {
-          lastUndoFn = undoFn;
           const btn = document.createElement("button");
           btn.className = "btn btn-sm btn-primary";
           btn.textContent = "Undo";
           btn.onclick = () => {
-            if (lastUndoFn) {
-              lastUndoFn();
-              lastUndoFn = null;
-            }
+            undoFn();
             toast.remove();
           };
           toast.appendChild(btn);
@@ -1795,7 +1908,7 @@
       }
 
       function renderTradeBadge() {
-        const trades = computeMutualTrades();
+        const trades = computeBestPlan();
         document.getElementById("mutualTradeBadge").textContent = trades.length;
       }
 
@@ -1980,7 +2093,14 @@
         const hideBtn = document.getElementById("btnToggleHideScarce");
         if (hideBtn) hideBtn.classList.toggle("active", ui.hideScarceTrades);
 
-        const allMutual = computeMutualTrades();
+        const plan = computeBestPlan();
+        const isPlan = ui.tradeMode === "plan";
+        document.querySelectorAll("[data-trade-mode]").forEach(btn => btn.classList.toggle("active", btn.dataset.tradeMode === ui.tradeMode));
+        document.getElementById("tradeModeHelp").textContent = isPlan
+          ? `${plan.length} swaps that can all be done together, for ${plan.length * 2} new cards across the clan. The list updates as you complete trades or add cards.`
+          : "Every possible swap, ranked by priority score (lower is better). Doing one can cancel others.";
+
+        const allMutual = isPlan ? plan : computeMutualTrades();
         const filtered = allMutual.filter(t => {
           if (ui.tradeCatFilter !== "all" && t.cat !== ui.tradeCatFilter) return false;
           if (ui.tradeAccountFilter !== "all" && t.acctA.id !== ui.tradeAccountFilter && t.acctB.id !== ui.tradeAccountFilter) return false;
@@ -1995,14 +2115,12 @@
           const maxShow = 120;
           const shown = filtered.slice(0, maxShow);
           list.innerHTML = shown.map((t, idx) => {
-            const pClass = t.isScarce ? "priority-warn" : (t.optMin <= 3 ? "priority-top" : "priority-mid");
-            const pLabel = t.isScarce
-              ? `1× dupe · ${t.priorityScore.toFixed(0)}`
-              : `Priority ${t.priorityScore.toFixed(2)}`;
+            const pClass = !isPlan && t.isScarce ? "priority-warn" : (isPlan || t.optMin <= 3 ? "priority-top" : "priority-mid");
+            const pLabel = isPlan ? "in plan" : (t.isScarce ? "uses a last spare" : `Priority ${t.priorityScore.toFixed(2)}`);
             return `
             <div class="trade-card">
               <div class="trade-sides">
-                <span class="priority-badge ${pClass}" title="Lower score = higher priority. Penalizes single dupes (+1,000,000).">#${idx + 1} · ${pLabel}</span>
+                <span class="priority-badge ${pClass}" >#${idx + 1} · ${pLabel}</span>
                 <span class="card-cat-tag" style="background: rgba(59,130,246,0.18); color: #93c5fd;">${t.catLabel}</span>
                 <span class="inline-card-label">
                   <span class="trade-acct">${escapeHtml(t.acctA.name)}</span> gives ${renderCardIcon(t.cardFromA.name, t.cardFromA.cat, 22)}<strong>${escapeHtml(t.cardFromA.name)}</strong>
@@ -2016,7 +2134,7 @@
               </div>
               <button class="btn btn-sm btn-success" data-exec-trade="${idx}">Complete Trade</button>
             </div>`;
-          }).join("") + (filtered.length > maxShow ? `<div class="muted" style="text-align:center;padding:8px;">Showing top ${maxShow} of ${filtered.length} ranked swaps. Filter by account or category to narrow down.</div>` : "");
+          }).join("") + (filtered.length > maxShow ? `<div class="muted" style="text-align:center;padding:8px;">Showing top ${maxShow} of ${filtered.length} swaps. Filter by account or category to narrow down.</div>` : "");
 
           list.querySelectorAll("[data-exec-trade]").forEach(btn => {
             btn.onclick = () => {
@@ -2030,22 +2148,10 @@
         const safeWrap = document.getElementById("safeToAddWrap");
         if (safeWrap) {
           const activeAccts = getActiveAccounts();
-          const safeItems = activeAccts.map(a => {
-            const acctTrades = allMutual.filter(t => t.acctA.id === a.id || t.acctB.id === a.id);
-            const minScore = acctTrades.length > 0 ? acctTrades[0].priorityScore : Infinity;
-            return { acct: a, minScore };
-          }).filter(x => x.minScore >= 6);
-
-          if (safeItems.length === 0) {
-            safeWrap.innerHTML = `<span class="muted">All active accounts currently have high-priority mutual trades available (score &lt; 6).</span>`;
-          } else {
-            safeWrap.innerHTML = safeItems.map(({ acct, minScore }) => `
-              <div class="safe-chip">
-                <span>${escapeHtml(acct.name)}</span>
-                <span class="safe-score">${minScore === Infinity ? "No Trades" : (minScore >= 1000000 ? "1× dupe only" : "Min " + minScore.toFixed(1))}</span>
-              </div>
-            `).join("");
-          }
+          const free = activeAccts.filter(a => !plan.some(t => t.acctA.id === a.id || t.acctB.id === a.id));
+          safeWrap.innerHTML = free.length
+            ? free.map(a => `<div class="safe-chip"><span>${escapeHtml(a.name)}</span></div>`).join("")
+            : `<span class="muted">Every active account has a swap in the plan.</span>`;
         }
 
         // One-Way Surplus table with Suggested Request column (ported from Top Trades!Q9)
@@ -2104,10 +2210,11 @@
         renderAll();
 
         showToast(`Trade logged: ${t.acctA.name} ⇄ ${t.acctB.name}`, () => {
-          setCount(t.acctA.id, t.cardFromA.id, prevA1);
-          setCount(t.acctA.id, t.cardFromB.id, prevA2);
-          setCount(t.acctB.id, t.cardFromB.id, prevB1);
-          setCount(t.acctB.id, t.cardFromA.id, prevB2);
+          const bump = (acct, card, d) => setCount(acct.id, card.id, getCount(acct.id, card.id) + d);
+          bump(t.acctA, t.cardFromA, 1);
+          bump(t.acctA, t.cardFromB, -1);
+          bump(t.acctB, t.cardFromB, 1);
+          bump(t.acctB, t.cardFromA, -1);
           state.tradeLog = state.tradeLog.filter(x => x.id !== logEntry.id);
           saveState();
           renderAll();
@@ -2278,6 +2385,8 @@
               return;
             }
             const id = btn.dataset.delId;
+            const gone = state.accounts.find(x => x.id === id);
+            if (!confirm(`Delete ${gone.name} and all of its cards?`)) return;
             state.accounts = state.accounts.filter(x => x.id !== id);
             delete state.counts[id];
             if (state.selectedAccountId === id) {
@@ -2292,6 +2401,7 @@
       }
 
       function loadDemoData() {
+        const before = JSON.stringify(state.counts);
         state.counts = {};
         for (const a of state.accounts) {
           state.counts[a.id] = {};
@@ -2303,7 +2413,11 @@
         }
         saveState();
         renderAll();
-        showToast("Loaded sample demo counts for testing.");
+        showToast("Sample data replaced your counts.", () => {
+          state.counts = JSON.parse(before);
+          saveState();
+          renderAll();
+        });
       }
 
       /* ---------------- EVENT BINDING ---------------- */
@@ -2351,6 +2465,13 @@
         renderTrades();
       });
 
+      document.querySelectorAll("[data-trade-mode]").forEach(btn => {
+        btn.onclick = () => {
+          ui.tradeMode = btn.dataset.tradeMode;
+          renderTrades();
+        };
+      });
+
       document.getElementById("btnToggleHideScarce").addEventListener("click", () => {
         ui.hideScarceTrades = !ui.hideScarceTrades;
         renderTrades();
@@ -2391,6 +2512,7 @@
             if (!Array.isArray(parsed.accounts) || parsed.accounts.length === 0) {
               throw new Error("Invalid format");
             }
+            const before = state;
             state = {
               accounts: parsed.accounts,
               counts: parsed.counts || {},
@@ -2400,7 +2522,11 @@
             };
             saveState();
             renderAll();
-            showToast("Backup imported successfully.");
+            showToast("Backup imported.", () => {
+              state = before;
+              saveState();
+              renderAll();
+            });
           } catch {
             showToast("Import failed: Invalid JSON backup file.");
           }
