@@ -73,6 +73,68 @@
       padding: 16px 16px 80px;
     }
 
+    /* Unit Icons (ported from Molly Metrics) */
+    .unit-ico {
+      position: relative;
+      display: inline-flex;
+      flex: 0 0 auto;
+      vertical-align: middle;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .unit-ico img,
+    .unit-ico .unit-mono {
+      width: 100%;
+      height: 100%;
+      display: block;
+      border-radius: 22%;
+      object-fit: cover;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      box-sizing: border-box;
+    }
+
+    .unit-ico.round img,
+    .unit-ico.round .unit-mono {
+      border-radius: 50%;
+    }
+
+    .unit-mono {
+      display: flex !important;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      line-height: 1;
+      overflow: hidden;
+      color: #93c5fd;
+      background: var(--common-bg) !important;
+      border-color: rgba(59, 130, 246, 0.5) !important;
+    }
+    .unit-mono.cat-epic {
+      color: #d8b4fe;
+      background: var(--epic-bg) !important;
+      border-color: rgba(168, 85, 247, 0.5) !important;
+    }
+    .unit-mono.cat-pet {
+      color: #86efac;
+      background: var(--pet-bg) !important;
+      border-color: rgba(34, 197, 94, 0.5) !important;
+    }
+    .unit-mono.cat-hero {
+      color: #fde047;
+      background: var(--hero-bg) !important;
+      border-color: rgba(234, 179, 8, 0.5) !important;
+    }
+
+    .inline-card-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      vertical-align: middle;
+    }
+
     /* Header */
     .topbar {
       display: flex;
@@ -434,7 +496,7 @@
     /* Binder Card Grid */
     .cards-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
       gap: 10px;
     }
 
@@ -453,7 +515,7 @@
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      min-height: 118px;
+      min-height: 176px;
       cursor: pointer;
       user-select: none;
       transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
@@ -486,11 +548,17 @@
     /* Card state styles */
     .card-tile.state-missing {
       border-color: #293548;
-      opacity: 0.78;
+      opacity: 0.82;
+    }
+    .card-tile.state-missing .card-art .unit-ico img {
+      filter: grayscale(0.45) brightness(0.88);
     }
     .card-tile.state-missing:hover {
       opacity: 1;
       border-color: #475569;
+    }
+    .card-tile.state-missing:hover .card-art .unit-ico img {
+      filter: none;
     }
 
     .card-tile.state-owned {
@@ -510,8 +578,26 @@
       justify-content: space-between;
       align-items: center;
       gap: 6px;
-      margin-bottom: 6px;
+      margin-bottom: 8px;
     }
+
+    .card-art {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      margin: 2px 0 8px;
+    }
+
+    .card-art .unit-ico img,
+    .card-art .unit-ico .unit-mono {
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+      transition: filter 0.15s ease;
+    }
+
+    .cat-common .card-art .unit-ico img { border-color: rgba(59, 130, 246, 0.45); }
+    .cat-epic .card-art .unit-ico img   { border-color: rgba(168, 85, 247, 0.45); }
+    .cat-pet .card-art .unit-ico img    { border-color: rgba(34, 197, 94, 0.45); }
+    .cat-hero .card-art .unit-ico img   { border-color: rgba(234, 179, 8, 0.55); }
 
     .card-cat-tag {
       font-size: 0.65rem;
@@ -543,12 +629,13 @@
     }
 
     .card-name {
-      font-size: 0.87rem;
+      font-size: 0.84rem;
       font-weight: 700;
       color: var(--text);
       line-height: 1.25;
       margin-bottom: 10px;
       min-height: 2.2em;
+      text-align: center;
     }
 
     .state-missing .card-name {
@@ -660,7 +747,7 @@
       text-align: left;
       font-weight: 600;
       z-index: 2;
-      min-width: 165px;
+      min-width: 195px;
       box-shadow: 2px 0 6px rgba(0, 0, 0, 0.25);
     }
 
@@ -1215,6 +1302,25 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <script>
+    /* Unit icon host & fallback handler (ported from Molly Metrics) */
+    const UNIT_ICON_BASE_URL = "https://media.goofygoblins.gg/unit-icons";
+
+    window.vaIconFail = function(img) {
+      if (!img || !img.parentNode) return;
+      img.onerror = null;
+      const nm = img.getAttribute("data-name") || "";
+      const cat = img.getAttribute("data-cat") || "common";
+      const words = nm.replace(/[^A-Za-z0-9\s.-]/g, "").split(/[\s.-]+/).filter(Boolean);
+      const txt = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || "?").slice(0, 2)).toUpperCase();
+      const box = document.createElement("span");
+      box.className = "unit-mono cat-" + cat;
+      box.title = nm;
+      box.textContent = txt;
+      const px = parseFloat(img.getAttribute("data-px")) || 24;
+      box.style.fontSize = Math.max(9, Math.round(px * 0.36)) + "px";
+      img.parentNode.replaceChild(box, img);
+    };
+
     (() => {
       const STORAGE_KEY = "coc_s2_tracker_v1";
 
@@ -1252,6 +1358,42 @@
         else if (idx >= 55) cat = "hero";
         return { id: idx, name, cat };
       });
+
+      const CARD_BY_NAME = new Map(CARDS.map(c => [c.name.toLowerCase(), c]));
+
+      function toSnakeSlug(name) {
+        return String(name == null ? "" : name)
+          .normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9\s_-]/g, "")
+          .trim()
+          .replace(/[\s-]+/g, "_")
+          .replace(/_+/g, "_");
+      }
+
+      function unitIconUrl(name, cat) {
+        const slug = toSnakeSlug(name);
+        if (!slug) return "";
+        if (cat === "hero") return `${UNIT_ICON_BASE_URL}/heroes/${slug}/icon.webp`;
+        if (cat === "pet") return `${UNIT_ICON_BASE_URL}/pets/${slug}/icon.webp`;
+        return `${UNIT_ICON_BASE_URL}/equipment/${slug}.webp`; // common & epic equipment
+      }
+
+      function renderCardIcon(name, cat, sizePx) {
+        const px = Number(sizePx) || 24;
+        const url = unitIconUrl(name, cat);
+        const nm = String(name || "");
+        const roundCls = cat === "hero" ? " round" : "";
+        const inner = url
+          ? `<img src="${escapeHtml(url)}" alt="${escapeHtml(nm)}" title="${escapeHtml(nm)}" width="${px}" height="${px}" loading="lazy" decoding="async" data-name="${escapeHtml(nm)}" data-cat="${escapeHtml(cat)}" data-px="${px}" onerror="vaIconFail(this)">`
+          : `<span class="unit-mono cat-${escapeHtml(cat)}" title="${escapeHtml(nm)}" style="font-size:${Math.max(9, Math.round(px * 0.36))}px">${escapeHtml((nm.slice(0, 2) || "?").toUpperCase())}</span>`;
+        return `<span class="unit-ico${roundCls}" style="width:${px}px;height:${px}px;">${inner}</span>`;
+      }
+
+      function renderCardIconByName(name, sizePx) {
+        const card = CARD_BY_NAME.get(String(name || "").toLowerCase());
+        return renderCardIcon(name, card ? card.cat : "common", sizePx);
+      }
 
       const DEFAULT_GEM_COSTS = { common: 50, epic: 70, pet: 90, hero: 110 };
 
@@ -1537,6 +1679,7 @@
                     <span class="card-cat-tag">${catLabel}</span>
                     ${badge}
                   </div>
+                  <div class="card-art">${renderCardIcon(card.name, card.cat, 56)}</div>
                   <div class="card-name">${escapeHtml(card.name)}</div>
                 </div>
                 <div class="card-controls">
@@ -1611,7 +1754,7 @@
             const sum = getCardClanSummary(card.id);
             const statusClass = sum.status === "All Complete" ? "status-complete" : (sum.status === "Tradeable" ? "status-trade" : "status-need");
             html += `<tr>
-              <td class="sticky-col">${escapeHtml(card.name)}</td>
+              <td class="sticky-col"><span class="inline-card-label">${renderCardIcon(card.name, card.cat, 22)}<span>${escapeHtml(card.name)}</span></span></td>
               ${state.accounts.map(a => {
                 const c = getCount(a.id, card.id);
                 const cls = c === 0 ? "m-0" : (c === 1 ? "m-1" : "m-dupe");
@@ -1666,9 +1809,9 @@
             <div class="trade-card">
               <div class="trade-sides">
                 <span class="card-cat-tag" style="background: rgba(59,130,246,0.18); color: #93c5fd;">${t.catLabel}</span>
-                <span><span class="trade-acct">${escapeHtml(t.acctA.name)}</span> gives <strong>${escapeHtml(t.cardFromA.name)}</strong></span>
+                <span class="inline-card-label"><span class="trade-acct">${escapeHtml(t.acctA.name)}</span> gives ${renderCardIcon(t.cardFromA.name, t.cardFromA.cat, 22)}<strong>${escapeHtml(t.cardFromA.name)}</strong></span>
                 <span class="trade-arrow">⇄</span>
-                <span><span class="trade-acct">${escapeHtml(t.acctB.name)}</span> gives <strong>${escapeHtml(t.cardFromB.name)}</strong></span>
+                <span class="inline-card-label"><span class="trade-acct">${escapeHtml(t.acctB.name)}</span> gives ${renderCardIcon(t.cardFromB.name, t.cardFromB.cat, 22)}<strong>${escapeHtml(t.cardFromB.name)}</strong></span>
               </div>
               <button class="btn btn-sm btn-success" data-exec-trade="${idx}">Complete Trade</button>
             </div>
@@ -1700,7 +1843,7 @@
           </tr></thead><tbody>
             ${surplusRows.map(({ card, sum }) => `
               <tr>
-                <td style="text-align:left;font-weight:700;">${escapeHtml(card.name)}</td>
+                <td style="text-align:left;font-weight:700;"><span class="inline-card-label">${renderCardIcon(card.name, card.cat, 22)}<span>${escapeHtml(card.name)}</span></span></td>
                 <td>${card.cat.toUpperCase()}</td>
                 <td style="text-align:left;color:#7dd3fc;">${sum.givers.map(g => `${escapeHtml(g.acct.name)} (+${g.extra})`).join(", ")}</td>
                 <td style="text-align:left;color:#fcd34d;">${sum.needers.map(n => escapeHtml(n.name)).join(", ")}</td>
@@ -1791,8 +1934,8 @@
             ${state.tradeLog.map(l => `<tr>
               <td style="text-align:left;color:var(--text-muted);">${escapeHtml(l.date)}</td>
               <td>${escapeHtml(l.cat)}</td>
-              <td style="text-align:left;"><strong>${escapeHtml(l.acctA)}</strong> → ${escapeHtml(l.cardFromA)}</td>
-              <td style="text-align:left;"><strong>${escapeHtml(l.acctB)}</strong> → ${escapeHtml(l.cardFromB)}</td>
+              <td style="text-align:left;"><span class="inline-card-label"><strong>${escapeHtml(l.acctA)}</strong> → ${renderCardIconByName(l.cardFromA, 20)}<span>${escapeHtml(l.cardFromA)}</span></span></td>
+              <td style="text-align:left;"><span class="inline-card-label"><strong>${escapeHtml(l.acctB)}</strong> → ${renderCardIconByName(l.cardFromB, 20)}<span>${escapeHtml(l.cardFromB)}</span></span></td>
             </tr>`).join("")}
           </tbody></table>`;
         }
