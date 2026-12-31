@@ -1046,6 +1046,104 @@
       border-radius: 999px;
     }
 
+    
+    /* Upgraded Trade Priority & Bypass Styles */
+    .priority-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .priority-top {
+      background: rgba(34, 197, 94, 0.2);
+      color: #86efac;
+      border: 1px solid rgba(34, 197, 94, 0.4);
+    }
+    .priority-mid {
+      background: rgba(56, 189, 248, 0.18);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .priority-warn {
+      background: rgba(245, 158, 11, 0.2);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.4);
+    }
+    .dupe-tag {
+      font-size: 0.7rem;
+      font-weight: 700;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.14);
+      padding: 1px 6px;
+      border-radius: 999px;
+    }
+    .dupe-tag.scarce {
+      color: #fcd34d;
+      background: rgba(245, 158, 11, 0.18);
+    }
+    .acct-paused-tag {
+      font-size: 0.65rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(239, 68, 68, 0.22);
+      color: #fca5a5;
+    }
+    .btn-bypass-active {
+      background: rgba(239, 68, 68, 0.18);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+    .btn-bypass-off {
+      background: rgba(34, 197, 94, 0.16);
+      border-color: rgba(34, 197, 94, 0.4);
+      color: #86efac;
+    }
+    .safe-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .safe-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+    .safe-chip .safe-score {
+      font-size: 0.72rem;
+      color: #86efac;
+      background: rgba(34, 197, 94, 0.16);
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+    }
+    .trade-card-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .trade-filters-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
     .hidden { display: none !important; }
   </style>
 </head>
@@ -1148,10 +1246,11 @@
       <div class="panel">
         <div class="toolbar">
           <div>
-            <h2 class="section-title">Mutual 1-for-1 Trades</h2>
-            <p class="muted">Same-rarity swaps where both accounts get a missing card using each other's duplicates.</p>
+            <h2 class="section-title">Mutual 1-for-1 Trades (Priority Ranked)</h2>
+            <p class="muted">Full pairwise swaps ranked by bottleneck options, abundant duplicates (3+ copies first), set progress, and global scarcity. Lower score = better trade.</p>
           </div>
           <div class="toolbar-group">
+            <button class="filter-chip" id="btnToggleHideScarce" title="Hide swaps where either side only has 1 spare copy (count = 2)">Abundant Only (3+)</button>
             <select class="select" id="tradeAccountFilter">
               <option value="all">All Accounts</option>
             </select>
@@ -1165,6 +1264,14 @@
           </div>
         </div>
         <div class="trade-list" id="mutualTradesList"></div>
+      </div>
+
+      <div class="panel">
+        <div>
+          <h2 class="section-title">Safe to Add Cards</h2>
+          <p class="muted">Active accounts with no mutual trades or a minimum trade priority score ≥ 6 — safe to open packs without breaking high-priority swaps.</p>
+        </div>
+        <div class="safe-grid" id="safeToAddWrap"></div>
       </div>
 
       <div class="panel">
@@ -1290,6 +1397,7 @@
         <h3 id="accountsModalTitle">Manage Accounts</h3>
         <button class="btn btn-sm" id="btnCloseAccountsModal">Close</button>
       </div>
+      <p class="muted" style="margin-bottom: 10px;">Toggle <strong>Trading / Bypassed</strong> to pause an account (e.g., out of trades or missing Builder Huts) from trade matching and clan donation counts.</p>
       <div style="display: flex; gap: 8px;">
         <input type="text" class="input" id="newAccountName" placeholder="New account name..." style="flex: 1;" />
         <button class="btn btn-primary" id="btnAddAccount">Add</button>
@@ -1399,7 +1507,7 @@
 
       function createDefaultState() {
         return {
-          accounts: DEFAULT_ACCOUNTS.map((name, i) => ({ id: "acct_" + i, name })),
+          accounts: DEFAULT_ACCOUNTS.map((name, i) => ({ id: "acct_" + i, name, bypass: false })),
           counts: {}, // counts[acctId][cardId] = number
           gemCosts: { ...DEFAULT_GEM_COSTS },
           tradeLog: [],
@@ -1417,6 +1525,7 @@
         matrixCatFilter: "all",
         tradeAccountFilter: "all",
         tradeCatFilter: "all",
+        hideScarceTrades: false,
         summarySort: "order"
       };
       let lastUndoFn = null;
@@ -1430,7 +1539,7 @@
             return createDefaultState();
           }
           return {
-            accounts: parsed.accounts,
+            accounts: parsed.accounts.map(a => ({ ...a, bypass: Boolean(a.bypass) })),
             counts: parsed.counts && typeof parsed.counts === "object" ? parsed.counts : {},
             gemCosts: { ...DEFAULT_GEM_COSTS, ...(parsed.gemCosts || {}) },
             tradeLog: Array.isArray(parsed.tradeLog) ? parsed.tradeLog : [],
@@ -1485,12 +1594,25 @@
         return stats;
       }
 
+      function isAccountBypassed(acct) {
+        return Boolean(acct && acct.bypass);
+      }
+
+      function getActiveAccounts() {
+        return state.accounts.filter(a => !isAccountBypassed(a));
+      }
+
+      function getSuggestedRequest(acctId, catId) {
+        const missingCard = CARDS.find(c => c.cat === catId && getCount(acctId, c.id) === 0);
+        return missingCard ? missingCard.name : "Set Complete";
+      }
+
       function getCardClanSummary(cardId) {
         let dupes = 0;
         let missing = 0;
         const givers = [];
         const needers = [];
-        for (const acct of state.accounts) {
+        for (const acct of getActiveAccounts()) {
           const c = getCount(acct.id, cardId);
           if (c > 1) {
             dupes += (c - 1);
@@ -1507,33 +1629,93 @@
       }
 
       function computeMutualTrades() {
-        const trades = [];
-        const n = state.accounts.length;
+        const active = getActiveAccounts();
+        const rawTrades = [];
+        const n = active.length;
+
+        // Precompute collected per (acctId, catId) and global copies per cardId
+        const collectedMap = new Map();
+        const globalCopiesMap = new Map();
+        for (const card of CARDS) {
+          let total = 0;
+          for (const a of active) {
+            total += getCount(a.id, card.id);
+          }
+          globalCopiesMap.set(card.id, total);
+        }
+        for (const a of active) {
+          for (const cat of CATEGORIES) {
+            const cnt = CARDS.filter(c => c.cat === cat.id && getCount(a.id, c.id) > 0).length;
+            collectedMap.set(`${a.id}|${cat.id}`, cnt);
+          }
+        }
+
+        const catRank = { hero: 1, pet: 2, epic: 3, common: 4 };
+
+        // Full Cartesian product of valid mutual 1-for-1 swaps
+        const catOptions = new Map();
+        const totalOptions = new Map();
+        const incMap = (m, k) => m.set(k, (m.get(k) || 0) + 1);
+
         for (let i = 0; i < n; i++) {
           for (let j = i + 1; j < n; j++) {
-            const a = state.accounts[i];
-            const b = state.accounts[j];
+            const a = active[i];
+            const b = active[j];
             for (const cat of CATEGORIES) {
               const catCards = CARDS.filter(c => c.cat === cat.id);
               const aGives = catCards.filter(c => getCount(a.id, c.id) > 1 && getCount(b.id, c.id) === 0);
               const bGives = catCards.filter(c => getCount(b.id, c.id) > 1 && getCount(a.id, c.id) === 0);
               if (aGives.length > 0 && bGives.length > 0) {
-                const pairs = Math.min(aGives.length, bGives.length);
-                for (let k = 0; k < pairs; k++) {
-                  trades.push({
-                    cat: cat.id,
-                    catLabel: cat.short,
-                    acctA: a,
-                    cardFromA: aGives[k],
-                    acctB: b,
-                    cardFromB: bGives[k]
-                  });
+                for (const cardA of aGives) {
+                  for (const cardB of bGives) {
+                    const dupA = getCount(a.id, cardA.id) - 1;
+                    const dupB = getCount(b.id, cardB.id) - 1;
+                    rawTrades.push({
+                      cat: cat.id,
+                      catLabel: cat.short,
+                      acctA: a,
+                      cardFromA: cardA,
+                      dupA,
+                      acctB: b,
+                      cardFromB: cardB,
+                      dupB
+                    });
+                    incMap(catOptions, `${a.id}|${cat.id}`);
+                    incMap(catOptions, `${b.id}|${cat.id}`);
+                    incMap(totalOptions, a.id);
+                    incMap(totalOptions, b.id);
+                  }
                 }
               }
             }
           }
         }
-        return trades;
+
+        // Apply multi-factor priority score ported from Clash of Cards.xlsx (Helper!P2)
+        // Lower score = higher priority
+        for (const t of rawTrades) {
+          const optA = catOptions.get(`${t.acctA.id}|${t.cat}`) || 0;
+          const optB = catOptions.get(`${t.acctB.id}|${t.cat}`) || 0;
+          const totOpt = (totalOptions.get(t.acctA.id) || 0) + (totalOptions.get(t.acctB.id) || 0);
+          const colA = collectedMap.get(`${t.acctA.id}|${t.cat}`) || 0;
+          const colB = collectedMap.get(`${t.acctB.id}|${t.cat}`) || 0;
+          const globalDups = (globalCopiesMap.get(t.cardFromA.id) || 0) + (globalCopiesMap.get(t.cardFromB.id) || 0);
+          const penalty = (t.dupA === 1 ? 1000000 : 0) + (t.dupB === 1 ? 1000000 : 0);
+
+          t.optMin = Math.min(optA, optB);
+          t.isScarce = (t.dupA === 1 || t.dupB === 1);
+          t.priorityScore =
+            Math.min(optA, optB) +
+            (optA + optB) / 100 +
+            totOpt / 1000 +
+            (100 - colA - colB) / 10000 +
+            (200 - globalDups) / 100000 +
+            (catRank[t.cat] || 5) / 1000000 +
+            penalty;
+        }
+
+        rawTrades.sort((x, y) => x.priorityScore - y.priorityScore);
+        return rawTrades;
       }
 
       function escapeHtml(str) {
@@ -1626,8 +1808,9 @@
         pillsEl.innerHTML = state.accounts.map(a => {
           const st = getAccountStats(a.id);
           return `
-            <button class="acct-pill ${a.id === acct.id ? "active" : ""}" data-acct-id="${a.id}">
+            <button class="acct-pill ${a.id === acct.id ? "active" : ""}" data-acct-id="${a.id}" title="${a.bypass ? "Trading bypassed (click Manage Accounts to resume)" : "Active in trading"}">
               <span>${escapeHtml(a.name)}</span>
+              ${a.bypass ? `<span class="acct-paused-tag">Paused</span>` : ""}
               <span class="acct-count">${st.totalUnique}/61</span>
             </button>
           `;
@@ -1794,10 +1977,14 @@
         sel.value = state.accounts.some(a => a.id === prev) ? prev : "all";
         ui.tradeAccountFilter = sel.value;
 
+        const hideBtn = document.getElementById("btnToggleHideScarce");
+        if (hideBtn) hideBtn.classList.toggle("active", ui.hideScarceTrades);
+
         const allMutual = computeMutualTrades();
         const filtered = allMutual.filter(t => {
           if (ui.tradeCatFilter !== "all" && t.cat !== ui.tradeCatFilter) return false;
           if (ui.tradeAccountFilter !== "all" && t.acctA.id !== ui.tradeAccountFilter && t.acctB.id !== ui.tradeAccountFilter) return false;
+          if (ui.hideScarceTrades && t.isScarce) return false;
           return true;
         });
 
@@ -1805,27 +1992,63 @@
         if (filtered.length === 0) {
           list.innerHTML = `<div class="empty-state">No mutual 1-for-1 trades found for the current filter.</div>`;
         } else {
-          list.innerHTML = filtered.map((t, idx) => `
+          const maxShow = 120;
+          const shown = filtered.slice(0, maxShow);
+          list.innerHTML = shown.map((t, idx) => {
+            const pClass = t.isScarce ? "priority-warn" : (t.optMin <= 3 ? "priority-top" : "priority-mid");
+            const pLabel = t.isScarce
+              ? `1× dupe · ${t.priorityScore.toFixed(0)}`
+              : `Priority ${t.priorityScore.toFixed(2)}`;
+            return `
             <div class="trade-card">
               <div class="trade-sides">
+                <span class="priority-badge ${pClass}" title="Lower score = higher priority. Penalizes single dupes (+1,000,000).">#${idx + 1} · ${pLabel}</span>
                 <span class="card-cat-tag" style="background: rgba(59,130,246,0.18); color: #93c5fd;">${t.catLabel}</span>
-                <span class="inline-card-label"><span class="trade-acct">${escapeHtml(t.acctA.name)}</span> gives ${renderCardIcon(t.cardFromA.name, t.cardFromA.cat, 22)}<strong>${escapeHtml(t.cardFromA.name)}</strong></span>
+                <span class="inline-card-label">
+                  <span class="trade-acct">${escapeHtml(t.acctA.name)}</span> gives ${renderCardIcon(t.cardFromA.name, t.cardFromA.cat, 22)}<strong>${escapeHtml(t.cardFromA.name)}</strong>
+                  <span class="dupe-tag ${t.dupA === 1 ? "scarce" : ""}">+${t.dupA}</span>
+                </span>
                 <span class="trade-arrow">⇄</span>
-                <span class="inline-card-label"><span class="trade-acct">${escapeHtml(t.acctB.name)}</span> gives ${renderCardIcon(t.cardFromB.name, t.cardFromB.cat, 22)}<strong>${escapeHtml(t.cardFromB.name)}</strong></span>
+                <span class="inline-card-label">
+                  <span class="trade-acct">${escapeHtml(t.acctB.name)}</span> gives ${renderCardIcon(t.cardFromB.name, t.cardFromB.cat, 22)}<strong>${escapeHtml(t.cardFromB.name)}</strong>
+                  <span class="dupe-tag ${t.dupB === 1 ? "scarce" : ""}">+${t.dupB}</span>
+                </span>
               </div>
               <button class="btn btn-sm btn-success" data-exec-trade="${idx}">Complete Trade</button>
-            </div>
-          `).join("");
+            </div>`;
+          }).join("") + (filtered.length > maxShow ? `<div class="muted" style="text-align:center;padding:8px;">Showing top ${maxShow} of ${filtered.length} ranked swaps. Filter by account or category to narrow down.</div>` : "");
 
           list.querySelectorAll("[data-exec-trade]").forEach(btn => {
             btn.onclick = () => {
-              const t = filtered[Number(btn.dataset.execTrade)];
+              const t = shown[Number(btn.dataset.execTrade)];
               executeTrade(t);
             };
           });
         }
 
-        // One-Way Surplus table
+        // Safe to Add Cards panel (ported from Top Trades!K5:L21)
+        const safeWrap = document.getElementById("safeToAddWrap");
+        if (safeWrap) {
+          const activeAccts = getActiveAccounts();
+          const safeItems = activeAccts.map(a => {
+            const acctTrades = allMutual.filter(t => t.acctA.id === a.id || t.acctB.id === a.id);
+            const minScore = acctTrades.length > 0 ? acctTrades[0].priorityScore : Infinity;
+            return { acct: a, minScore };
+          }).filter(x => x.minScore >= 6);
+
+          if (safeItems.length === 0) {
+            safeWrap.innerHTML = `<span class="muted">All active accounts currently have high-priority mutual trades available (score &lt; 6).</span>`;
+          } else {
+            safeWrap.innerHTML = safeItems.map(({ acct, minScore }) => `
+              <div class="safe-chip">
+                <span>${escapeHtml(acct.name)}</span>
+                <span class="safe-score">${minScore === Infinity ? "No Trades" : (minScore >= 1000000 ? "1× dupe only" : "Min " + minScore.toFixed(1))}</span>
+              </div>
+            `).join("");
+          }
+        }
+
+        // One-Way Surplus table with Suggested Request column (ported from Top Trades!Q9)
         const surplusWrap = document.getElementById("surplusTableWrap");
         const surplusRows = CARDS.map(card => {
           const sum = getCardClanSummary(card.id);
@@ -1838,14 +2061,17 @@
           surplusWrap.innerHTML = `<table><thead><tr>
             <th style="text-align:left;">Card</th>
             <th>Category</th>
-            <th style="text-align:left;">Accounts with Dupes</th>
+            <th style="text-align:left;">Donors (Suggested Request)</th>
             <th style="text-align:left;">Accounts Missing</th>
           </tr></thead><tbody>
             ${surplusRows.map(({ card, sum }) => `
               <tr>
                 <td style="text-align:left;font-weight:700;"><span class="inline-card-label">${renderCardIcon(card.name, card.cat, 22)}<span>${escapeHtml(card.name)}</span></span></td>
                 <td>${card.cat.toUpperCase()}</td>
-                <td style="text-align:left;color:#7dd3fc;">${sum.givers.map(g => `${escapeHtml(g.acct.name)} (+${g.extra})`).join(", ")}</td>
+                <td style="text-align:left;color:#7dd3fc;">${sum.givers.map(g => {
+                  const req = getSuggestedRequest(g.acct.id, card.cat);
+                  return `${escapeHtml(g.acct.name)} (+${g.extra}, req: <span style="color:#86efac;">${escapeHtml(req)}</span>)`;
+                }).join(" · ")}</td>
                 <td style="text-align:left;color:#fcd34d;">${sum.needers.map(n => escapeHtml(n.name)).join(", ")}</td>
               </tr>
             `).join("")}
@@ -2015,9 +2241,22 @@
         list.innerHTML = state.accounts.map(a => `
           <div class="acct-manage-row">
             <input type="text" class="input" value="${escapeHtml(a.name)}" data-rename-id="${a.id}" />
+            <button class="btn btn-sm ${a.bypass ? "btn-bypass-active" : "btn-bypass-off"}" data-bypass-id="${a.id}" title="Toggle trading bypass for this account">${a.bypass ? "Bypassed" : "Trading"}</button>
             <button class="btn btn-sm btn-danger" data-del-id="${a.id}">Delete</button>
           </div>
         `).join("");
+
+        list.querySelectorAll("[data-bypass-id]").forEach(btn => {
+          btn.onclick = () => {
+            const acct = state.accounts.find(x => x.id === btn.dataset.bypassId);
+            if (!acct) return;
+            acct.bypass = !acct.bypass;
+            saveState();
+            renderAccountsModal();
+            renderAll();
+            showToast(`${acct.name}: ${acct.bypass ? "bypassed from trading" : "active in trading"}.`);
+          };
+        });
 
         list.querySelectorAll("[data-rename-id]").forEach(inp => {
           inp.addEventListener("change", () => {
@@ -2112,6 +2351,11 @@
         renderTrades();
       });
 
+      document.getElementById("btnToggleHideScarce").addEventListener("click", () => {
+        ui.hideScarceTrades = !ui.hideScarceTrades;
+        renderTrades();
+      });
+
       document.getElementById("summarySort").addEventListener("change", e => {
         ui.summarySort = e.target.value;
         renderSummary();
@@ -2175,7 +2419,7 @@
         const inp = document.getElementById("newAccountName");
         const name = inp.value.trim();
         if (!name) return;
-        state.accounts.push({ id: "acct_" + Date.now(), name });
+        state.accounts.push({ id: "acct_" + Date.now(), name, bypass: false });
         inp.value = "";
         saveState();
         renderAccountsModal();
