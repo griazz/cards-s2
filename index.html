@@ -265,6 +265,20 @@ code { overflow-wrap: anywhere; }
 @media (max-width: 700px) { .hero-side { align-items: flex-start; } .topbar { padding: 18px 16px; } .fan { display: none; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 .hero-side { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; }
+
+/* ---------- Cloud Sync ---------- */
+.sync-pill { display: inline-flex; align-items: center; gap: 7px; padding: 6px 13px; border-radius: 999px;
+  font-size: .8rem; font-weight: 800; cursor: pointer; border: 1px solid var(--line); background: rgba(0,0,0,.35); color: var(--text-muted); }
+.sync-pill:hover { border-color: var(--gold); color: #fff; }
+.sync-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-dim); flex: none; }
+.sync-pill.synced { border-color: var(--pet); color: #8affc4; }
+.sync-pill.synced .sync-dot { background: var(--pet); box-shadow: 0 0 8px var(--pet); }
+.sync-pill.syncing { border-color: var(--gold); color: var(--gold-hi); }
+.sync-pill.syncing .sync-dot { background: var(--gold); box-shadow: 0 0 8px var(--gold); }
+.sync-pill.error { border-color: var(--danger); color: #ff9bac; }
+.sync-pill.error .sync-dot { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
+.sync-row { display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-top: 12px; }
+@media (max-width: 700px) { .sync-row { grid-template-columns: 1fr; } }
 @media (max-width: 600px) { .tab-btn { flex: 1 1 45%; font-size: .95rem; padding: 8px; } }
   </style>
 </head>
@@ -280,7 +294,12 @@ code { overflow-wrap: anywhere; }
         </div>
       </div>
       <div class="hero-side">
-      <div class="countdown" id="countdown"></div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <div class="countdown" id="countdown"></div>
+        <button class="sync-pill" id="syncStatusPill" title="Open Google Sheets Cloud Sync settings">
+          <span class="sync-dot"></span><span id="syncStatusText">Local only</span>
+        </button>
+      </div>
       <div class="topbar-actions">
         <button class="btn" id="btnManageAccounts">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -507,6 +526,31 @@ code { overflow-wrap: anywhere; }
         </div>
       </div>
 
+      <div class="panel" id="cloudSyncPanel">
+        <h2 class="section-title">Google Sheets Cloud Sync</h2>
+        <p class="muted" style="margin-top: 4px;">
+          Paste your deployed Google Apps Script Web App URL (ends in <code>/exec</code>) to sync counts, accounts, trade logs, and clan requests in real time across devices and GitHub Pages.
+        </p>
+        <div class="sync-row">
+          <div class="setting-box" style="margin:0;">
+            <label for="syncUrlInput">Apps Script Web App URL</label>
+            <input type="url" class="input" id="syncUrlInput" placeholder="https://script.google.com/macros/s/.../exec" />
+          </div>
+          <div class="setting-box" style="margin:0;">
+            <label for="syncTokenInput">Passcode (optional)</label>
+            <input type="password" class="input" id="syncTokenInput" placeholder="Matches SYNC_TOKEN" />
+          </div>
+        </div>
+        <div class="topbar-actions" style="margin-top: 12px; align-items: center;">
+          <button class="btn btn-primary" id="btnSyncConnect">Save &amp; Pull</button>
+          <button class="btn btn-success" id="btnSyncPush">Push Local → Cloud</button>
+          <button class="btn" id="btnSyncPull">Pull Now</button>
+          <button class="filter-chip active" id="btnToggleAutoSync">Auto-Sync: ON</button>
+          <button class="btn btn-danger" id="btnSyncDisconnect">Disconnect</button>
+        </div>
+        <p class="muted" id="syncMetaText" style="margin-top: 10px;">Not connected. Changes save locally in your browser.</p>
+      </div>
+
       <div class="panel">
         <h2 class="section-title">Data Management</h2>
         <p class="muted" style="margin-top: 4px;">
@@ -697,12 +741,178 @@ code { overflow-wrap: anywhere; }
         }
       }
 
+      /* ---------------- GOOGLE SHEETS REAL-TIME SYNC ---------------- */
+      const SYNC_CFG_KEY = "coc_s2_sync_cfg_v1";
+      let syncCfg = loadSyncCfg();
+      let syncState = {
+        status: syncCfg.url ? "idle" : "off", // off | idle | syncing | synced | error
+        version: 0,
+        updatedAt: "",
+        error: "",
+        pushTimer: null,
+        pushing: false,
+        pulling: false
+      };
+
+      function loadSyncCfg() {
+        try {
+          const raw = localStorage.getItem(SYNC_CFG_KEY);
+          if (!raw) return { url: "", token: "", auto: true };
+          const p = JSON.parse(raw);
+          return {
+            url: String(p.url || "").trim(),
+            token: String(p.token || ""),
+            auto: p.auto !== false
+          };
+        } catch {
+          return { url: "", token: "", auto: true };
+        }
+      }
+
+      function saveSyncCfg() {
+        try { localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(syncCfg)); } catch {}
+      }
+
+      function updateSyncUI() {
+        const pill = document.getElementById("syncStatusPill");
+        const text = document.getElementById("syncStatusText");
+        if (pill && text) {
+          pill.className = "sync-pill";
+          if (!syncCfg.url) {
+            text.textContent = "Local only";
+          } else if (syncState.status === "syncing") {
+            pill.classList.add("syncing");
+            text.textContent = "Syncing…";
+          } else if (syncState.status === "synced") {
+            pill.classList.add("synced");
+            text.textContent = syncState.version ? `Synced v${syncState.version}` : "Synced";
+          } else if (syncState.status === "error") {
+            pill.classList.add("error");
+            text.textContent = "Sync error";
+          } else {
+            text.textContent = syncCfg.auto ? "Ready" : "Manual sync";
+          }
+        }
+        const meta = document.getElementById("syncMetaText");
+        if (meta) {
+          if (!syncCfg.url) {
+            meta.textContent = "Not connected. Changes save locally in your browser.";
+          } else if (syncState.status === "error") {
+            meta.textContent = `Sync error: ${syncState.error}`;
+          } else if (syncState.updatedAt) {
+            const ts = new Date(syncState.updatedAt).toLocaleString();
+            meta.textContent = `Connected · Version ${syncState.version} · Last synced ${ts}`;
+          } else {
+            meta.textContent = `Connected to Google Sheets (${syncCfg.auto ? "auto-sync on" : "manual mode"}).`;
+          }
+        }
+        const autoBtn = document.getElementById("btnToggleAutoSync");
+        if (autoBtn) {
+          autoBtn.classList.toggle("active", syncCfg.auto);
+          autoBtn.textContent = `Auto-Sync: ${syncCfg.auto ? "ON" : "OFF"}`;
+        }
+      }
+
+      function applyRemoteState(parsed) {
+        if (!parsed || !Array.isArray(parsed.accounts) || parsed.accounts.length === 0) return false;
+        const keepAcct = state.selectedAccountId;
+        const accts = parsed.accounts.map(a => ({ ...a, bypass: Boolean(a.bypass) }));
+        state = {
+          accounts: accts,
+          counts: parsed.counts && typeof parsed.counts === "object" ? parsed.counts : {},
+          gemCosts: { ...DEFAULT_GEM_COSTS, ...(parsed.gemCosts || {}) },
+          tradeLog: Array.isArray(parsed.tradeLog) ? parsed.tradeLog : [],
+          requests: Array.isArray(parsed.requests) ? parsed.requests : [],
+          selectedAccountId: accts.some(a => a.id === keepAcct) ? keepAcct : accts[0].id
+        };
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+        renderAll();
+        return true;
+      }
+
+      async function pullFromCloud(silent = false) {
+        if (!syncCfg.url || syncState.pulling || syncState.pushing || syncState.pushTimer) return;
+        syncState.pulling = true;
+        if (!silent) { syncState.status = "syncing"; updateSyncUI(); }
+        try {
+          const sep = syncCfg.url.includes("?") ? "&" : "?";
+          const qs = syncCfg.token ? `${sep}token=${encodeURIComponent(syncCfg.token)}` : "";
+          const res = await fetch(`${syncCfg.url}${qs}`, { method: "GET", cache: "no-store" });
+          const data = await res.json();
+          if (!data.ok) throw new Error(data.error || "Pull failed");
+          const remoteVer = Number(data.version || 0);
+          if (data.state && (!silent || remoteVer > syncState.version)) {
+            applyRemoteState(data.state);
+          } else if (!data.state && !silent) {
+            showToast("Cloud sheet is empty — click Push Local → Cloud to seed it.");
+          }
+          syncState.version = remoteVer;
+          syncState.updatedAt = data.updatedAt || syncState.updatedAt;
+          syncState.status = "synced";
+          syncState.error = "";
+          if (!silent && data.state) showToast(`Pulled v${remoteVer} from Google Sheets.`);
+        } catch (err) {
+          syncState.status = "error";
+          syncState.error = String(err && err.message ? err.message : err);
+          if (!silent) showToast(`Pull failed: ${syncState.error}`);
+        } finally {
+          syncState.pulling = false;
+          updateSyncUI();
+        }
+      }
+
+      async function pushToCloud(silent = false) {
+        if (!syncCfg.url) return;
+        if (syncState.pushTimer) { clearTimeout(syncState.pushTimer); syncState.pushTimer = null; }
+        syncState.pushing = true;
+        syncState.status = "syncing";
+        updateSyncUI();
+        try {
+          // text/plain avoids CORS preflight OPTIONS requests on Google Apps Script
+          const res = await fetch(syncCfg.url, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: JSON.stringify({
+              action: "save",
+              token: syncCfg.token || "",
+              state
+            })
+          });
+          const data = await res.json();
+          if (!data.ok) throw new Error(data.error || "Push failed");
+          syncState.version = Number(data.version || syncState.version + 1);
+          syncState.updatedAt = data.updatedAt || new Date().toISOString();
+          syncState.status = "synced";
+          syncState.error = "";
+          if (!silent) showToast(`Saved to Google Sheets (v${syncState.version}).`);
+        } catch (err) {
+          syncState.status = "error";
+          syncState.error = String(err && err.message ? err.message : err);
+          if (!silent) showToast(`Push failed: ${syncState.error}`);
+        } finally {
+          syncState.pushing = false;
+          updateSyncUI();
+        }
+      }
+
+      function scheduleCloudPush() {
+        if (!syncCfg.url || !syncCfg.auto) return;
+        syncState.status = "syncing";
+        updateSyncUI();
+        if (syncState.pushTimer) clearTimeout(syncState.pushTimer);
+        syncState.pushTimer = setTimeout(() => {
+          syncState.pushTimer = null;
+          pushToCloud(true);
+        }, 600);
+      }
+
       function saveState() {
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
         } catch (err) {
           showToast("Warning: Could not save to localStorage.");
         }
+        scheduleCloudPush();
       }
 
       function getCount(acctId, cardId) {
@@ -1604,431 +1814,3 @@ code { overflow-wrap: anywhere; }
         showToast(`Trade logged: ${t.acctA.name} ⇄ ${t.acctB.name}`, () => {
           const bump = (acct, card, d) => setCount(acct.id, card.id, getCount(acct.id, card.id) + d);
           bump(t.acctA, t.cardFromA, 1);
-          bump(t.acctA, t.cardFromB, -1);
-          bump(t.acctB, t.cardFromB, 1);
-          bump(t.acctB, t.cardFromA, -1);
-          state.tradeLog = state.tradeLog.filter(x => x.id !== logEntry.id);
-          saveState();
-          renderAll();
-        });
-      }
-
-      function renderSummary() {
-        const rows = state.accounts.map((a, idx) => ({ acct: a, idx, st: getAccountStats(a.id) }));
-        if (ui.summarySort === "totalDesc") rows.sort((x, y) => y.st.totalUnique - x.st.totalUnique || x.idx - y.idx);
-        else if (ui.summarySort === "dupesDesc") rows.sort((x, y) => y.st.totalDupes - x.st.totalDupes || x.idx - y.idx);
-        else if (ui.summarySort === "gemsAsc") rows.sort((x, y) => x.st.estGems - y.st.estGems || x.idx - y.idx);
-
-        document.getElementById("summaryTableWrap").innerHTML = `<table><thead><tr>
-          <th style="text-align:left;">Account</th>
-          <th>Common (24)</th>
-          <th>Epic (19)</th>
-          <th>Pets (12)</th>
-          <th>Heroes (6)</th>
-          <th>Total (61)</th>
-          <th>% Complete</th>
-          <th>Dupes</th>
-          <th>Est. Gems Needed</th>
-        </tr></thead><tbody>
-          ${rows.map(({ acct, st }) => {
-            const pct = Math.round((st.totalUnique / 61) * 100);
-            return `<tr>
-              <td style="text-align:left;font-weight:700;">${escapeHtml(acct.name)}</td>
-              <td>${st.common}/24</td>
-              <td>${st.epic}/19</td>
-              <td>${st.pet}/12</td>
-              <td>${st.hero}/6</td>
-              <td style="font-weight:800;">${st.totalUnique}/61</td>
-              <td><span class="inline-bar"><div style="width:${pct}%"></div></span>${pct}%</td>
-              <td style="color:#7dd3fc;font-weight:700;">${st.totalDupes}</td>
-              <td style="color:#fde047;font-weight:700;">${st.estGems.toLocaleString()}</td>
-            </tr>`;
-          }).join("")}
-        </tbody></table>`;
-
-        const logWrap = document.getElementById("tradeLogTableWrap");
-        if (state.tradeLog.length === 0) {
-          logWrap.innerHTML = `<div class="empty-state">No trades logged yet. Use the Trade Finder tab to complete 1-for-1 swaps.</div>`;
-        } else {
-          logWrap.innerHTML = `<table><thead><tr>
-            <th style="text-align:left;">Date</th>
-            <th>Rarity</th>
-            <th style="text-align:left;">Account 1 Gave</th>
-            <th style="text-align:left;">Account 2 Gave</th>
-          </tr></thead><tbody>
-            ${state.tradeLog.map(l => `<tr>
-              <td style="text-align:left;color:var(--text-muted);">${escapeHtml(l.date)}</td>
-              <td>${escapeHtml(l.cat)}</td>
-              <td style="text-align:left;"><span class="inline-card-label"><strong>${escapeHtml(l.acctA)}</strong> → ${renderCardIconByName(l.cardFromA, 20)}<span>${escapeHtml(l.cardFromA)}</span></span></td>
-              <td style="text-align:left;"><span class="inline-card-label"><strong>${escapeHtml(l.acctB)}</strong> → ${renderCardIconByName(l.cardFromB, 20)}<span>${escapeHtml(l.cardFromB)}</span></span></td>
-            </tr>`).join("")}
-          </tbody></table>`;
-        }
-      }
-
-      function renderSettings() {
-        document.getElementById("gemCommon").value = state.gemCosts.common;
-        document.getElementById("gemEpic").value = state.gemCosts.epic;
-        document.getElementById("gemPet").value = state.gemCosts.pet;
-        document.getElementById("gemHero").value = state.gemCosts.hero;
-      }
-
-      function switchTab(tabId) {
-        ui.activeTab = tabId;
-        document.querySelectorAll(".tab-btn").forEach(btn => {
-          btn.classList.toggle("active", btn.dataset.tab === tabId);
-        });
-        document.querySelectorAll(".tab-panel").forEach(panel => {
-          panel.classList.toggle("active", panel.id === "tab-" + tabId);
-        });
-        renderAll();
-      }
-
-      /* ---------------- EXPORT / IMPORT ---------------- */
-      function downloadFile(filename, content, mime) {
-        const blob = new Blob([content], { type: mime });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-      }
-
-      function exportJSON() {
-        downloadFile("clash-of-cards-s2-backup.json", JSON.stringify(state, null, 2), "application/json");
-        showToast("JSON backup downloaded.");
-      }
-
-      function triggerImportJSON() {
-        document.getElementById("fileImportInput").click();
-      }
-
-      function exportCSV() {
-        const headers = ["Category", "Card Name", ...state.accounts.map(a => a.name), "Dupes Avail", "Missing", "Status"];
-        const lines = [headers.map(h => `"${String(h).replace(/"/g, '""')}"`).join(",")];
-        for (const card of CARDS) {
-          const sum = getCardClanSummary(card.id);
-          const row = [
-            card.cat.toUpperCase(),
-            card.name,
-            ...state.accounts.map(a => getCount(a.id, card.id)),
-            sum.dupes,
-            sum.missing,
-            sum.status
-          ];
-          lines.push(row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(","));
-        }
-        downloadFile("clash-of-cards-s2.csv", lines.join("\n"), "text/csv;charset=utf-8;");
-        showToast("CSV exported for Excel / Google Sheets.");
-      }
-
-      /* ---------------- MANAGE ACCOUNTS MODAL ---------------- */
-      function openAccountsModal() {
-        renderAccountsModal();
-        document.getElementById("accountsModal").classList.add("open");
-      }
-
-      function closeAccountsModal() {
-        document.getElementById("accountsModal").classList.remove("open");
-      }
-
-      function renderAccountsModal() {
-        const list = document.getElementById("acctManageList");
-        list.innerHTML = state.accounts.map(a => `
-          <div class="acct-manage-row">
-            <input type="text" class="input" value="${escapeHtml(a.name)}" data-rename-id="${a.id}" />
-            <button class="btn btn-sm ${a.bypass ? "btn-bypass-active" : "btn-bypass-off"}" data-bypass-id="${a.id}" title="Toggle trading bypass for this account">${a.bypass ? "Bypassed" : "Trading"}</button>
-            <button class="btn btn-sm btn-danger" data-del-id="${a.id}">Delete</button>
-          </div>
-        `).join("");
-
-        list.querySelectorAll("[data-bypass-id]").forEach(btn => {
-          btn.onclick = () => {
-            const acct = state.accounts.find(x => x.id === btn.dataset.bypassId);
-            if (!acct) return;
-            acct.bypass = !acct.bypass;
-            saveState();
-            renderAccountsModal();
-            renderAll();
-            showToast(`${acct.name}: ${acct.bypass ? "bypassed from trading" : "active in trading"}.`);
-          };
-        });
-
-        list.querySelectorAll("[data-rename-id]").forEach(inp => {
-          inp.addEventListener("change", () => {
-            const acct = state.accounts.find(x => x.id === inp.dataset.renameId);
-            const val = inp.value.trim();
-            if (acct && val) {
-              acct.name = val;
-              saveState();
-              renderAll();
-              showToast("Account renamed.");
-            }
-          });
-        });
-
-        list.querySelectorAll("[data-del-id]").forEach(btn => {
-          btn.onclick = () => {
-            if (state.accounts.length <= 1) {
-              showToast("You must keep at least 1 account.");
-              return;
-            }
-            const id = btn.dataset.delId;
-            const gone = state.accounts.find(x => x.id === id);
-            if (!confirm(`Delete ${gone.name} and all of its cards?`)) return;
-            state.accounts = state.accounts.filter(x => x.id !== id);
-            delete state.counts[id];
-            if (state.selectedAccountId === id) {
-              state.selectedAccountId = state.accounts[0].id;
-            }
-            saveState();
-            renderAccountsModal();
-            renderAll();
-            showToast("Account deleted.");
-          };
-        });
-      }
-
-      function loadDemoData() {
-        const before = JSON.stringify(state.counts);
-        state.counts = {};
-        for (const a of state.accounts) {
-          state.counts[a.id] = {};
-          for (const card of CARDS) {
-            const r = Math.random();
-            if (r > 0.78) state.counts[a.id][card.id] = 2 + (Math.random() > 0.8 ? 1 : 0);
-            else if (r > 0.34) state.counts[a.id][card.id] = 1;
-          }
-        }
-        saveState();
-        renderAll();
-        showToast("Sample data replaced your counts.", () => {
-          state.counts = JSON.parse(before);
-          saveState();
-          renderAll();
-        });
-      }
-
-      /* ---------------- EVENT BINDING ---------------- */
-      document.querySelectorAll(".tab-btn").forEach(btn => {
-        btn.addEventListener("click", () => switchTab(btn.dataset.tab));
-      });
-
-      document.getElementById("binderSearch").addEventListener("input", e => {
-        ui.binderSearch = e.target.value;
-        renderBinder();
-      });
-
-      document.querySelectorAll("[data-state-filter]").forEach(btn => {
-        btn.onclick = () => {
-          ui.binderStateFilter = btn.dataset.stateFilter;
-          renderBinder();
-        };
-      });
-
-      document.querySelectorAll("[data-cat-filter]").forEach(btn => {
-        btn.onclick = () => {
-          ui.binderCatFilter = btn.dataset.catFilter;
-          renderCategoryPills();
-          renderBinder();
-        };
-      });
-
-      document.getElementById("matrixSearch").addEventListener("input", e => {
-        ui.matrixSearch = e.target.value;
-        renderMatrix();
-      });
-
-      document.getElementById("matrixCatFilter").addEventListener("change", e => {
-        ui.matrixCatFilter = e.target.value;
-        renderMatrix();
-      });
-
-      document.getElementById("tradeAccountFilter").addEventListener("change", e => {
-        ui.tradeAccountFilter = e.target.value;
-        renderTrades();
-      });
-
-      document.getElementById("tradeCatFilter").addEventListener("change", e => {
-        ui.tradeCatFilter = e.target.value;
-        renderTrades();
-      });
-
-      document.querySelectorAll("[data-trade-mode]").forEach(btn => {
-        btn.onclick = () => {
-          ui.tradeMode = btn.dataset.tradeMode;
-          renderTrades();
-        };
-      });
-
-      document.getElementById("btnToggleHideScarce").addEventListener("click", () => {
-        ui.hideScarceTrades = !ui.hideScarceTrades;
-        renderTrades();
-      });
-
-      document.getElementById("summarySort").addEventListener("change", e => {
-        ui.summarySort = e.target.value;
-        renderSummary();
-      });
-
-      ["gemCommon", "gemEpic", "gemPet", "gemHero"].forEach(id => {
-        document.getElementById(id).addEventListener("input", () => {
-          state.gemCosts = {
-            common: Math.max(0, Number(document.getElementById("gemCommon").value) || 0),
-            epic: Math.max(0, Number(document.getElementById("gemEpic").value) || 0),
-            pet: Math.max(0, Number(document.getElementById("gemPet").value) || 0),
-            hero: Math.max(0, Number(document.getElementById("gemHero").value) || 0)
-          };
-          saveState();
-          renderCategoryPills();
-        });
-      });
-
-      document.getElementById("btnExportJSON").onclick = exportJSON;
-      document.getElementById("btnSettingsExportJSON").onclick = exportJSON;
-      document.getElementById("btnImportJSON").onclick = triggerImportJSON;
-      document.getElementById("btnSettingsImportJSON").onclick = triggerImportJSON;
-      document.getElementById("btnExportCSV").onclick = exportCSV;
-      document.getElementById("btnSettingsExportCSV").onclick = exportCSV;
-
-      document.getElementById("fileImportInput").addEventListener("change", e => {
-        const file = e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          try {
-            const parsed = JSON.parse(reader.result);
-            if (!Array.isArray(parsed.accounts) || parsed.accounts.length === 0) {
-              throw new Error("Invalid format");
-            }
-            const before = state;
-            state = {
-              accounts: parsed.accounts,
-              counts: parsed.counts || {},
-              requests: Array.isArray(parsed.requests) ? parsed.requests : [],
-              gemCosts: { ...DEFAULT_GEM_COSTS, ...(parsed.gemCosts || {}) },
-              tradeLog: Array.isArray(parsed.tradeLog) ? parsed.tradeLog : [],
-              selectedAccountId: parsed.accounts[0].id
-            };
-            saveState();
-            renderAll();
-            showToast("Backup imported.", () => {
-              state = before;
-              saveState();
-              renderAll();
-            });
-          } catch {
-            showToast("Import failed: Invalid JSON backup file.");
-          }
-          e.target.value = "";
-        };
-        reader.readAsText(file);
-      });
-
-      document.getElementById("btnManageAccounts").onclick = openAccountsModal;
-      document.getElementById("btnCloseAccountsModal").onclick = closeAccountsModal;
-      document.getElementById("accountsModal").addEventListener("click", e => {
-        if (e.target.id === "accountsModal") closeAccountsModal();
-      });
-
-      document.getElementById("btnAddAccount").onclick = () => {
-        const inp = document.getElementById("newAccountName");
-        const name = inp.value.trim();
-        if (!name) return;
-        state.accounts.push({ id: "acct_" + Date.now(), name, bypass: false });
-        inp.value = "";
-        saveState();
-        renderAccountsModal();
-        renderAll();
-        showToast(`Added account "${name}".`);
-      };
-
-      document.getElementById("btnLoadDemo").onclick = loadDemoData;
-
-      document.getElementById("btnClearCounts").onclick = () => {
-        const prev = JSON.stringify(state.counts);
-        state.counts = {};
-        saveState();
-        renderAll();
-        showToast("All card counts cleared.", () => {
-          state.counts = JSON.parse(prev);
-          saveState();
-          renderAll();
-        });
-      };
-
-      document.getElementById("btnClearTradeLog").onclick = () => {
-        const prev = JSON.stringify(state.tradeLog);
-        state.tradeLog = [];
-        saveState();
-        renderSummary();
-        showToast("Trade log cleared.", () => {
-          state.tradeLog = JSON.parse(prev);
-          saveState();
-          renderSummary();
-        });
-      };
-
-      // Initial render
-      renderAll();
-    })();
-  </script>
-  <script>
-    /* Visual effects only: countdown, card tilt, pop and sparks */
-    (() => {
-      const still = window.matchMedia("(prefers-reduced-motion: reduce)");
-      const clock = document.getElementById("countdown");
-      const opens = new Date(2027, 0, 1), closes = Date.UTC(2027, 1, 2, 8);
-      function tick() {
-        const now = Date.now(), left = closes - now;
-        if (now < opens) clock.textContent = "Season opens Jan 1";
-        else if (left <= 0) clock.textContent = "Season over";
-        else clock.textContent = `Claims close in ${Math.floor(left / 864e5)}d ${Math.floor(left / 36e5) % 24}h`;
-      }
-      tick();
-      setInterval(tick, 60000);
-
-      const grid = document.getElementById("binderGrid");
-      const reset = t => { t.style.removeProperty("--rx"); t.style.removeProperty("--ry"); };
-      grid.addEventListener("pointermove", e => {
-        const t = e.target.closest(".card-tile");
-        if (!t || e.pointerType !== "mouse" || still.matches) return;
-        const r = t.getBoundingClientRect();
-        const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
-        t.style.setProperty("--rx", ((0.5 - y) * 12) + "deg");
-        t.style.setProperty("--ry", ((x - 0.5) * 14) + "deg");
-        t.style.setProperty("--mx", (x * 100) + "%");
-        t.style.setProperty("--my", (y * 100) + "%");
-      });
-      grid.addEventListener("pointerout", e => {
-        const t = e.target.closest(".card-tile");
-        if (t && !t.contains(e.relatedTarget)) reset(t);
-      });
-
-      /* The grid re-renders on each click, so animate the replacement tile */
-      grid.addEventListener("click", e => {
-        const old = e.target.closest(".card-tile");
-        if (!old || still.matches) return;
-        const tile = grid.querySelector(`[data-card-id="${old.dataset.cardId}"]`);
-        if (!tile) return;
-        tile.classList.add("pop");
-        if (!old.classList.contains("state-missing") || tile.classList.contains("state-missing")) return;
-        const r = tile.getBoundingClientRect();
-        const colors = ["#ffcb3d", "#4ff0ff", "#d04bff", "#ffffff"];
-        for (let i = 0; i < 26; i++) {
-          const p = document.createElement("i");
-          p.className = "spark";
-          p.style.cssText = `left:${r.left + r.width / 2}px;top:${r.top + r.height * 0.4}px;background:${colors[i % 4]}`;
-          document.body.appendChild(p);
-          const a = Math.random() * Math.PI * 2, d = 60 + Math.random() * 90;
-          p.animate([{ transform: "none", opacity: 1 }, { transform: `translate(${Math.cos(a) * d}px, ${Math.sin(a) * d}px) rotate(${d * 3}deg) scale(.2)`, opacity: 0 }],
-            { duration: 650, easing: "cubic-bezier(.15,.8,.35,1)" }).onfinish = () => p.remove();
-        }
-      });
-    })();
-  </script>
-</body>
-</html>
