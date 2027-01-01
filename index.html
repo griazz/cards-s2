@@ -363,6 +363,19 @@ code { overflow-wrap: anywhere; }
 
     <!-- TAB 3: TRADE FINDER -->
     <section class="tab-panel" id="tab-trades">
+      <div class="panel" style="margin-bottom: 14px;">
+        <h2 class="section-title">Clan requests</h2>
+        <p class="muted">Add a request from clan chat to see which of your accounts should answer it.</p>
+        <div class="toolbar-group" style="margin-top: 12px;">
+          <input type="text" class="input" id="reqName" placeholder="Clanmate name" maxlength="30" />
+          <select class="select" id="reqWant" aria-label="Card they want"></select>
+        </div>
+        <p class="muted" style="margin: 12px 0 6px;">Cards they’re offering (tap all that apply)</p>
+        <div class="toolbar-group" id="reqOffers"></div>
+        <button class="btn btn-primary btn-sm" id="btnAddRequest" style="margin: 14px 0;">Add request</button>
+        <div class="trade-list" id="requestList"></div>
+      </div>
+
       <div class="panel">
         <div class="toolbar">
           <div>
@@ -641,6 +654,7 @@ code { overflow-wrap: anywhere; }
           counts: {}, // counts[acctId][cardId] = number
           gemCosts: { ...DEFAULT_GEM_COSTS },
           tradeLog: [],
+          requests: [],
           selectedAccountId: "acct_0"
         };
       }
@@ -673,6 +687,7 @@ code { overflow-wrap: anywhere; }
             counts: parsed.counts && typeof parsed.counts === "object" ? parsed.counts : {},
             gemCosts: { ...DEFAULT_GEM_COSTS, ...(parsed.gemCosts || {}) },
             tradeLog: Array.isArray(parsed.tradeLog) ? parsed.tradeLog : [],
+            requests: Array.isArray(parsed.requests) ? parsed.requests : [],
             selectedAccountId: parsed.accounts.some(a => a.id === parsed.selectedAccountId)
               ? parsed.selectedAccountId
               : parsed.accounts[0].id
@@ -1053,6 +1068,144 @@ code { overflow-wrap: anywhere; }
         });
       }
 
+      /* ---------------- CLAN REQUESTS ----------------
+         net = new cards this answer brings your accounts, plus the change in
+         what Best Plan and one-way swaps can still deliver afterwards. */
+      function rankRequest(req) {
+        const want = CARDS[req.want];
+        const cat = CATEGORIES.find(c => c.id === want.cat);
+        const active = getActiveAccounts();
+        computeBestPlan();
+        const previous = planCache.trades;
+        const future = () => {
+          const plan = planCategory(cat, active, previous);
+          return plan.length * 2 + computeOneWay(plan)
+            .filter(t => t.cat === cat.id)
+            .reduce((n, t) => n + (t.bothGain ? 2 : 1), 0);
+        };
+        const base = future();
+        const options = [];
+        for (const acct of active) {
+          if (getCount(acct.id, want.id) < 2) continue;
+          for (const id of req.offers) {
+            const offer = CARDS[id];
+            const gain = getCount(acct.id, offer.id) === 0 ? 1 : 0;
+            const real = state.counts;
+            let net;
+            try {   // try the trade on a copy of the counts, never saved
+              state.counts = JSON.parse(JSON.stringify(real));
+              state.counts[acct.id][want.id]--;
+              state.counts[acct.id][offer.id] = getCount(acct.id, offer.id) + 1;
+              net = gain + future() - base;
+            } finally {
+              state.counts = real;
+            }
+            const owned = CARDS.filter(c => c.cat === cat.id && getCount(acct.id, c.id) > 0).length;
+            options.push({ acct, offer, want, gain, net, owned, copies: getCount(acct.id, want.id) });
+          }
+        }
+        return options.sort((x, y) => y.net - x.net || y.gain - x.gain || y.owned - x.owned || y.copies - x.copies);
+      }
+
+      function logRequest(req, o) {
+        const before = { give: getCount(o.acct.id, o.want.id), get: getCount(o.acct.id, o.offer.id) };
+        setCount(o.acct.id, o.want.id, before.give - 1);
+        setCount(o.acct.id, o.offer.id, before.get + 1);
+        const entry = {
+          id: Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+          date: new Date().toLocaleString(),
+          cat: CATEGORIES.find(c => c.id === o.want.cat).short,
+          acctA: o.acct.name, cardFromA: o.want.name,
+          acctB: req.name, cardFromB: o.offer.name
+        };
+        state.tradeLog.unshift(entry);
+        state.requests = state.requests.filter(r => r.id !== req.id);
+        saveState();
+        renderAll();
+        showToast(`Trade logged: ${o.acct.name} ⇄ ${req.name}`, () => {
+          setCount(o.acct.id, o.want.id, getCount(o.acct.id, o.want.id) + 1);
+          setCount(o.acct.id, o.offer.id, getCount(o.acct.id, o.offer.id) - 1);
+          state.tradeLog = state.tradeLog.filter(x => x.id !== entry.id);
+          state.requests.unshift(req);
+          saveState();
+          renderAll();
+        });
+      }
+
+      const reqPicked = new Set();
+
+      function renderRequestForm() {
+        const sel = document.getElementById("reqWant");
+        if (!sel.options.length) {
+          sel.innerHTML = `<option value="">Card they want…</option>` + CATEGORIES.map(cat =>
+            `<optgroup label="${cat.label}">${CARDS.filter(c => c.cat === cat.id)
+              .map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("")}</optgroup>`).join("");
+          sel.onchange = () => { reqPicked.clear(); renderRequestForm(); };
+          document.getElementById("btnAddRequest").onclick = () => {
+            if (sel.value === "" || !reqPicked.size) {
+              showToast("Pick the card they want and at least one card they’re offering.");
+              return;
+            }
+            const name = document.getElementById("reqName");
+            state.requests.unshift({ id: "req_" + Date.now(), name: name.value.trim() || "Clanmate", want: Number(sel.value), offers: [...reqPicked] });
+            saveState();
+            name.value = "";
+            sel.value = "";
+            reqPicked.clear();
+            renderTrades();
+          };
+        }
+        const box = document.getElementById("reqOffers");
+        const want = sel.value === "" ? null : CARDS[Number(sel.value)];
+        box.innerHTML = !want ? `<span class="muted">Pick the card they want first.</span>` :
+          CARDS.filter(c => c.cat === want.cat && c.id !== want.id).map(c =>
+            `<button class="filter-chip ${reqPicked.has(c.id) ? "active" : ""}" data-offer="${c.id}">${escapeHtml(c.name)}</button>`).join("");
+        box.querySelectorAll("[data-offer]").forEach(btn => {
+          btn.onclick = () => {
+            const id = Number(btn.dataset.offer);
+            reqPicked.has(id) ? reqPicked.delete(id) : reqPicked.add(id);
+            btn.classList.toggle("active", reqPicked.has(id));
+          };
+        });
+      }
+
+      function renderRequests() {
+        renderRequestForm();
+        const list = document.getElementById("requestList");
+        const ranked = state.requests.map(rankRequest);
+        list.innerHTML = state.requests.map((req, i) => {
+          const options = ranked[i];
+          const rows = options.slice(0, 3).map((o, j) => {
+            const verdict = o.net > 0 ? `Good trade: +${o.net} for your accounts`
+              : o.net === 0 ? "Fine to accept: your total ends up the same"
+              : `Not advised: costs you ${-o.net}`;
+            return `
+              <div style="margin-top:10px;">
+                <div>${j === 0 && o.net >= 0 ? "<strong>Best:</strong> " : ""}<strong>${escapeHtml(o.acct.name)}</strong> gives ${escapeHtml(o.want.name)}, takes <strong>${escapeHtml(o.offer.name)}</strong> (${o.gain ? "new" : "already owned"})</div>
+                <div class="muted" style="margin:3px 0 6px;">${verdict}</div>
+                <button class="btn btn-sm ${o.net >= 0 ? "btn-success" : ""}" data-req="${i}" data-opt="${j}">Log trade</button>
+              </div>`;
+          }).join("");
+          return `
+            <div class="trade-card">
+              <div><strong>${escapeHtml(req.name)}</strong> wants <strong>${escapeHtml(CARDS[req.want].name)}</strong></div>
+              <div class="muted">Offering: ${req.offers.map(id => escapeHtml(CARDS[id].name)).join(", ")}</div>
+              ${rows || `<div class="muted" style="margin-top:10px;">None of your active accounts has a spare ${escapeHtml(CARDS[req.want].name)}.</div>`}
+              <button class="btn btn-sm btn-danger" data-remove="${i}" style="margin-top:12px;">Remove request</button>
+            </div>`;
+        }).join("");
+        list.querySelectorAll("[data-req]").forEach(btn => {
+          btn.onclick = () => logRequest(state.requests[Number(btn.dataset.req)], ranked[Number(btn.dataset.req)][Number(btn.dataset.opt)]);
+        });
+        list.querySelectorAll("[data-remove]").forEach(btn => {
+          btn.onclick = () => {
+            state.requests.splice(Number(btn.dataset.remove), 1);
+            saveState();
+            renderRequests();
+          };
+        });
+      }
+
       function escapeHtml(str) {
         return String(str).replace(/[&<>"']/g, s => ({
           "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -1335,6 +1488,7 @@ code { overflow-wrap: anywhere; }
           : "Every possible swap, ranked by priority score (lower is better). Doing one can cancel others.";
 
         renderOneWay(plan);
+        renderRequests();
 
         const allMutual = isPlan ? plan : computeMutualTrades();
         const filtered = allMutual.filter(t => {
@@ -1754,6 +1908,7 @@ code { overflow-wrap: anywhere; }
             state = {
               accounts: parsed.accounts,
               counts: parsed.counts || {},
+              requests: Array.isArray(parsed.requests) ? parsed.requests : [],
               gemCosts: { ...DEFAULT_GEM_COSTS, ...(parsed.gemCosts || {}) },
               tradeLog: Array.isArray(parsed.tradeLog) ? parsed.tradeLog : [],
               selectedAccountId: parsed.accounts[0].id
