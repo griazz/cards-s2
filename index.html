@@ -389,6 +389,14 @@ code { overflow-wrap: anywhere; }
       </div>
 
       <div class="panel">
+        <div style="margin-bottom: 14px;">
+          <h2 class="section-title">One-way swaps</h2>
+          <p class="muted">Do the Best Plan first, then work down this list. The requester gets a new card. The other account gets a spare it may already own.</p>
+        </div>
+        <div class="trade-list" id="oneWayList"></div>
+      </div>
+
+      <div class="panel">
         <div>
           <h2 class="section-title">Safe to Add Cards</h2>
           <p class="muted">Active accounts that are not part of any swap in the Best Plan.</p>
@@ -955,6 +963,96 @@ code { overflow-wrap: anywhere; }
         }));
       }
 
+      /* ---------------- ONE-WAY SWAPS ----------------
+         Runs on the counts as they will be after the Best Plan. A requester
+         offers a spare and gets a missing card of the same category. */
+      function computeOneWay(plan) {
+        const active = getActiveAccounts();
+        const count = new Map(active.map(a => [a.id, CARDS.map(c => getCount(a.id, c.id))]));
+        const reserved = new Map(active.map(a => [a.id, CARDS.map(() => 0)]));
+        const move = (from, to, card) => { count.get(from.id)[card.id]--; count.get(to.id)[card.id]++; };
+        for (const t of plan) {
+          move(t.acctA, t.acctB, t.cardFromA);
+          move(t.acctB, t.acctA, t.cardFromB);
+          reserved.get(t.acctA.id)[t.cardFromA.id]++;
+          reserved.get(t.acctB.id)[t.cardFromB.id]++;
+        }
+        // A swap can be logged now only if it leaves the Best Plan's spares alone
+        const free = (acct, card) => getCount(acct.id, card.id) - reserved.get(acct.id)[card.id] > 1;
+
+        const swaps = [];
+        let moved = true;
+        while (moved) {
+          moved = false;
+          for (const cat of CATEGORIES) {
+            const cards = CARDS.filter(c => c.cat === cat.id);
+            const owned = a => cards.filter(c => count.get(a.id)[c.id] > 0).length;
+            const order = active.slice().sort((x, y) => owned(y) - owned(x));
+            for (const a of order) {
+              const mine = count.get(a.id);
+              for (const want of cards) {
+                if (mine[want.id] > 0) continue;
+                const spares = cards.filter(c => mine[c.id] > 1);
+                const givers = active.filter(b => count.get(b.id)[want.id] > 1);
+                if (!spares.length || !givers.length) continue;
+                const b = givers.reduce((best, g) => count.get(g.id)[want.id] > count.get(best.id)[want.id] ? g : best);
+                const theirs = count.get(b.id);
+                // Offer a card the other side lacks if possible, otherwise our biggest stack
+                const score = c => (theirs[c.id] === 0 ? 1000 : 0) + mine[c.id];
+                const offer = spares.reduce((best, c) => score(c) > score(best) ? c : best);
+                swaps.push({
+                  cat: cat.id, catLabel: cat.short,
+                  acctA: a, cardFromA: offer,
+                  acctB: b, cardFromB: want,
+                  bothGain: theirs[offer.id] === 0,
+                  isScarce: mine[offer.id] === 2 || theirs[want.id] === 2,
+                  ready: free(a, offer) && free(b, want)
+                });
+                move(a, b, offer);
+                move(b, a, want);
+                moved = true;
+              }
+            }
+          }
+        }
+        return swaps;
+      }
+
+      function renderOneWay(plan) {
+        const shown = computeOneWay(plan).map((t, i) => ({ ...t, no: i + 1 })).filter(t =>
+          (ui.tradeCatFilter === "all" || t.cat === ui.tradeCatFilter) &&
+          (ui.tradeAccountFilter === "all" || t.acctA.id === ui.tradeAccountFilter || t.acctB.id === ui.tradeAccountFilter) &&
+          !(ui.hideScarceTrades && t.isScarce));
+        const list = document.getElementById("oneWayList");
+        if (!shown.length) {
+          list.innerHTML = `<div class="empty-state">No one-way swaps for the current filter.</div>`;
+          return;
+        }
+        list.innerHTML = shown.map((t, idx) => `
+          <div class="trade-card">
+            <div class="trade-card-meta">
+              <span class="priority-badge ${t.ready ? "priority-top" : "priority-mid"}">#${t.no} · ${t.ready ? "ready" : "after earlier swaps"}</span>
+              <span class="card-cat-tag cat-${t.cat}">${t.catLabel}</span>
+            </div>
+            <div style="display:grid; gap:8px; margin:10px 0;">
+              <div style="display:flex; align-items:center; gap:10px;">
+                ${renderCardIcon(t.cardFromA.name, t.cat, 36)}
+                <span><strong>${escapeHtml(t.acctA.name)}</strong> offers <strong>${escapeHtml(t.cardFromA.name)}</strong></span>
+              </div>
+              <div style="display:flex; align-items:center; gap:10px;">
+                ${renderCardIcon(t.cardFromB.name, t.cat, 36)}
+                <span><strong>${escapeHtml(t.acctB.name)}</strong> gives <strong>${escapeHtml(t.cardFromB.name)}</strong></span>
+              </div>
+              <span class="muted">New for ${escapeHtml(t.acctA.name)}${t.bothGain ? ` and ${escapeHtml(t.acctB.name)}` : ""}</span>
+            </div>
+            <button class="btn btn-sm btn-success" data-one-way="${idx}" ${t.ready ? "" : 'disabled style="opacity:.45; cursor:not-allowed;"'}>Log trade</button>
+          </div>
+        `).join("");
+        list.querySelectorAll("[data-one-way]").forEach(btn => {
+          btn.onclick = () => executeTrade(shown[Number(btn.dataset.oneWay)]);
+        });
+      }
+
       function escapeHtml(str) {
         return String(str).replace(/[&<>"']/g, s => ({
           "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -1235,6 +1333,8 @@ code { overflow-wrap: anywhere; }
         document.getElementById("tradeModeHelp").textContent = isPlan
           ? `${plan.length} swaps that can all be done together, for ${plan.length * 2} new cards across the clan. The list updates as you complete trades or add cards.`
           : "Every possible swap, ranked by priority score (lower is better). Doing one can cancel others.";
+
+        renderOneWay(plan);
 
         const allMutual = isPlan ? plan : computeMutualTrades();
         const filtered = allMutual.filter(t => {
