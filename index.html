@@ -452,7 +452,7 @@ code { overflow-wrap: anywhere; }
         <div class="panel">
           <h3 class="section-title">Set Completion Rewards</h3>
           <ul class="reward-list">
-            <li class="reward-item"><span>Common Equipment (24/24)</span><strong>5× Chests</strong></li>
+            <li class="reward-item"><span>Common Equipment (24/24)</span><strong>Book of Fighting</strong></li>
             <li class="reward-item"><span>Epic Equipment (19/19)</span><strong>Epic Chest</strong></li>
             <li class="reward-item"><span>Pet Cards (12/12)</span><strong>Rune of Elixir</strong></li>
             <li class="reward-item"><span>Hero Cards (6/6)</span><strong>Rune of Dark Elixir</strong></li>
@@ -462,10 +462,10 @@ code { overflow-wrap: anywhere; }
           <h3 class="section-title">Milestone Track Rewards</h3>
           <ul class="reward-list">
             <li class="reward-item"><span>10 Unique Cards</span><strong>Binder Deco (or CC Cake)</strong></li>
-            <li class="reward-item"><span>20 Unique Cards</span><strong>7,000 Shiny Ore</strong></li>
-            <li class="reward-item"><span>30 Unique Cards</span><strong>600 Glowy Ore</strong></li>
-            <li class="reward-item"><span>40 Unique Cards</span><strong>50 Starry Ore</strong></li>
-            <li class="reward-item"><span>50 Unique Cards</span><strong>Book of Fighting</strong></li>
+            <li class="reward-item"><span>20 Unique Cards</span><strong>5× Chests</strong></li>
+            <li class="reward-item"><span>30 Unique Cards</span><strong>7,000 Shiny Ore</strong></li>
+            <li class="reward-item"><span>40 Unique Cards</span><strong>600 Glowy Ore</strong></li>
+            <li class="reward-item"><span>50 Unique Cards</span><strong>50 Starry Ore</strong></li>
             <li class="reward-item"><span>61 Unique Cards</span><strong>Collector Case Super Deco</strong></li>
           </ul>
         </div>
@@ -1249,7 +1249,7 @@ code { overflow-wrap: anywhere; }
       }
 
       function renderRoad(acct, n) {
-        const stops = [[10, "Binder Deco"], [20, "Shiny Ore"], [30, "Glowy Ore"], [40, "Starry Ore"], [50, "Book of Fighting"], [61, "Super Deco"]];
+        const stops = [[10, "Binder Deco"], [20, "5× Chests"], [30, "Shiny Ore"], [40, "Glowy Ore"], [50, "Starry Ore"], [61, "Super Deco"]];
         const road = document.getElementById("milestoneRoad");
         if (!road.firstChild) {
           road.innerHTML = `<div class="road-head"><div></div><small></small></div><div class="road-rail"><div class="road-fill" style="width:0"></div>${stops.map(([at, label], i) =>
